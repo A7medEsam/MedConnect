@@ -261,6 +261,8 @@ async function request(path, options = {}) {
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
+  let data = null;
+  let isJson = false;
   try {
     response = await fetch(path, {
       ...fetchOpts,
@@ -268,8 +270,22 @@ async function request(path, options = {}) {
       headers,
       signal: controller.signal,
     });
+    const contentType = response.headers.get('content-type') || '';
+    isJson = contentType.includes('application/json');
+    try {
+      data = isJson ? await response.json() : await response.text();
+    } catch (err) {
+      if (controller.signal.aborted) throw err;
+      if (response.ok) {
+        throw makeStructuredApiError(BILINGUAL_FALLBACK_ERRORS.invalid_response, response.status);
+      }
+    }
+
+    if (response.ok && (!isJson || data === null)) {
+      throw makeStructuredApiError(BILINGUAL_FALLBACK_ERRORS.invalid_response, response.status);
+    }
   } catch (err) {
-    clearTimeout(timeoutId);
+    if (err instanceof ApiError) throw err;
     if (err?.name === 'AbortError') {
       if (path.includes('/api/health')) {
         notifyBackendStatus(false);
@@ -279,16 +295,8 @@ async function request(path, options = {}) {
     }
     notifyBackendStatus(false);
     throw makeStructuredApiError(BILINGUAL_FALLBACK_ERRORS.backend_unavailable, 0);
-  }
-  clearTimeout(timeoutId);
-
-  const contentType = response.headers.get('content-type') || '';
-  const isJson = contentType.includes('application/json');
-  let data = null;
-  if (isJson) {
-    data = await response.json().catch(() => null);
-  } else {
-    data = await response.text().catch(() => null);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (response.ok && isJson) {
@@ -360,9 +368,11 @@ export function uploadFormDataWithProgress(
       } catch {
         data = xhr.responseText || null;
       }
-      if (xhr.status >= 200 && xhr.status < 300 && isJson) {
+      if (xhr.status >= 200 && xhr.status < 300 && isJson && data && typeof data === 'object') {
         notifyBackendStatus(true);
         resolve(data);
+      } else if (xhr.status >= 200 && xhr.status < 300) {
+        reject(makeStructuredApiError(BILINGUAL_FALLBACK_ERRORS.invalid_response, xhr.status));
       } else {
         if (xhr.status === 401 && onUnauthorizedCallback) {
           setStoredToken(null);
@@ -520,6 +530,13 @@ export const api = {
 
   // Appointments
   listAppointments: () => request('/api/appointments'),
+  getDoctorSchedule: () => request('/api/appointments/schedule'),
+  updateDoctorSchedule: (body) =>
+    request('/api/appointments/schedule', { method: 'PUT', body }),
+  listAvailableSlots: (doctorId, date) =>
+    request(`/api/appointments/availability/${doctorId}?date=${encodeURIComponent(date)}`),
+  respondToReschedule: (id, body) =>
+    request(`/api/appointments/${id}/reschedule-response`, { method: 'POST', body }),
   createAppointment: (body) =>
     request('/api/appointments', { method: 'POST', body }),
   updateAppointment: (id, body) =>

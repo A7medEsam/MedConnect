@@ -22,6 +22,9 @@ export default function ChatPage() {
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [loadingList, setLoadingList] = useState(true);
+  const [conversationLoadError, setConversationLoadError] = useState('');
+  const [messageLoadError, setMessageLoadError] = useState('');
+  const [messageLoadAttempt, setMessageLoadAttempt] = useState(0);
   const [sending, setSending] = useState(false);
   const [sendingElapsed, setSendingElapsed] = useState(0);
   const [chatError, setChatError] = useState(null);
@@ -44,6 +47,8 @@ export default function ChatPage() {
   }, [sending]);
 
   const loadConversations = async () => {
+    setLoadingList(true);
+    setConversationLoadError('');
     try {
       const list = await api.listConversations();
       setConversations(list);
@@ -51,7 +56,9 @@ export default function ChatPage() {
         setActiveId(list[0].id);
       }
     } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, lang));
+      const message = getFriendlyErrorMessage(err, lang);
+      setConversationLoadError(message);
+      toast.error(message);
     } finally {
       setLoadingList(false);
     }
@@ -64,9 +71,11 @@ export default function ChatPage() {
   useEffect(() => {
     if (!activeId) {
       setMessages([]);
+      setMessageLoadError('');
       return;
     }
     let active = true;
+    setMessageLoadError('');
     async function loadMessages() {
       try {
         const data = await api.getConversation(activeId);
@@ -75,14 +84,18 @@ export default function ChatPage() {
           setChatError(null);
         }
       } catch (err) {
-        if (active) toast.error(getFriendlyErrorMessage(err, lang));
+        if (active) {
+          const message = getFriendlyErrorMessage(err, lang);
+          setMessageLoadError(message);
+          toast.error(message);
+        }
       }
     }
     loadMessages();
     return () => {
       active = false;
     };
-  }, [activeId]);
+  }, [activeId, messageLoadAttempt]);
 
   const handleNewChat = async () => {
     if (isDisconnected || sendingRef.current) return;
@@ -92,6 +105,7 @@ export default function ChatPage() {
       setActiveId(conv.id);
       setMessages([]);
       setChatError(null);
+      setMessageLoadError('');
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, lang));
     }
@@ -126,6 +140,7 @@ export default function ChatPage() {
     sendingRef.current = true;
     setChatError(null);
     setLastPrompt(text);
+    setMessageLoadError('');
     let targetId = activeId;
     setSending(true);
     try {
@@ -181,6 +196,13 @@ export default function ChatPage() {
             <div className="flex-1 overflow-y-auto space-y-1">
               {loadingList ? (
                 <p className="text-xs text-slate-400 p-2">{t.common.loading}</p>
+              ) : conversationLoadError ? (
+                <div className="p-2 space-y-2">
+                  <p className="text-xs text-rose-700">{t.chat.conversationLoadFailed}: {conversationLoadError}</p>
+                  <button type="button" onClick={loadConversations} className="text-xs text-primary-700 hover:underline">
+                    {t.common.retry}
+                  </button>
+                </div>
               ) : conversations.length === 0 ? (
                 <p className="text-xs text-slate-400 p-2 text-center">
                   {t.chat.emptyConversations}
@@ -216,16 +238,29 @@ export default function ChatPage() {
 
           {/* Chat main panel */}
           <div className="lg:col-span-3 h-full min-h-[420px]">
-            <ChatInterface
-              messages={messages}
-              sending={sending}
-              sendingElapsed={sendingElapsed}
-              disabled={!isBackendReachable && backendStatus === 'disconnected' || !isBrowserOnline}
-              error={chatError}
-              onSendMessage={handleSendMessage}
-              onRetryLast={() => lastPrompt && handleSendMessage(lastPrompt)}
-              suggestions={[t.chat.suggestion1, t.chat.suggestion2, t.chat.suggestion3]}
-            />
+            {messageLoadError ? (
+              <div className="card h-full min-h-[420px] flex flex-col items-center justify-center gap-3 text-center">
+                <p className="text-sm text-rose-700">{t.chat.messagesLoadFailed}: {messageLoadError}</p>
+                <button
+                  type="button"
+                  onClick={() => setMessageLoadAttempt((attempt) => attempt + 1)}
+                  className="btn-secondary text-sm"
+                >
+                  {t.common.retry}
+                </button>
+              </div>
+            ) : (
+              <ChatInterface
+                messages={messages}
+                sending={sending}
+                sendingElapsed={sendingElapsed}
+                disabled={!isBackendReachable && backendStatus === 'disconnected' || !isBrowserOnline}
+                error={chatError}
+                onSendMessage={handleSendMessage}
+                onRetryLast={() => lastPrompt && handleSendMessage(lastPrompt)}
+                suggestions={[t.chat.suggestion1, t.chat.suggestion2, t.chat.suggestion3]}
+              />
+            )}
           </div>
         </div>
       </div>

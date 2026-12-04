@@ -5,6 +5,30 @@ import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { useToast } from '../../components/Toast';
+import { LOCATION_COUNTRIES } from '../../data/locations';
+
+const digitsOnly = (value) => value.replace(/[^0-9]/g, '');
+const normalizeLocation = (value) =>
+  value
+    .normalize('NFKC')
+    .toLocaleLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ؤئ]/g, 'ء')
+    .replace(/[ًٌٍَُِّْٰ]/g, '')
+    .replace(/[’‘`]/g, "'")
+    .trim();
+
+const resolveLocationSelection = (location) => {
+  const normalizedLocation = normalizeLocation(location || '');
+  for (const country of LOCATION_COUNTRIES) {
+    const city = country.cities.find((option) =>
+      [option.value, ...(option.aliases || [])]
+        .some((name) => normalizeLocation(name) === normalizedLocation)
+    );
+    if (city) return { countryId: country.id, cityId: city.id, city };
+  }
+  return { countryId: '', cityId: '', city: null };
+};
 
 export default function DoctorProfilePage() {
   const { refreshUser } = useAuth();
@@ -16,13 +40,15 @@ export default function DoctorProfilePage() {
   const [submittingVerif, setSubmittingVerif] = useState(false);
   const [specialties, setSpecialties] = useState([]);
   const [licenseFile, setLicenseFile] = useState(null);
+  const [locationSelection, setLocationSelection] = useState({ countryId: '', cityId: '' });
 
   const [form, setForm] = useState({
     full_name: '',
     specialty: '',
     specialty_id: 'gp',
     location: '',
-    consultation_fee: '150 SAR',
+    consultation_fee_amount: '150',
+    consultation_currency: 'SAR',
     license_number: '',
     clinic_name: '',
     years_experience: '',
@@ -42,17 +68,25 @@ export default function DoctorProfilePage() {
       ]);
       const u = data.user || {};
       const p = data.profile || {};
+      const savedLocation = p.location || '';
+      const savedLocationSelection = resolveLocationSelection(savedLocation);
+      const feeParts = String(p.consultation_fee || '150 SAR').match(/^(\d+(?:\.\d+)?)\s*([A-Za-z]{3})$/);
       setSpecialties(specs);
+      setLocationSelection({
+        countryId: savedLocationSelection.countryId,
+        cityId: savedLocationSelection.cityId,
+      });
       setForm({
         full_name: u.full_name || '',
         specialty: p.specialty || '',
         specialty_id: p.specialty_id || 'gp',
-        location: p.location || '',
-        consultation_fee: p.consultation_fee || '150 SAR',
+        location: savedLocationSelection.city?.value || savedLocation,
+        consultation_fee_amount: feeParts?.[1] || (p.consultation_fee === 'Free' ? '0' : '150'),
+        consultation_currency: feeParts?.[2]?.toUpperCase() || 'SAR',
         license_number: p.license_number || '',
         clinic_name: p.clinic_name || '',
         years_experience: p.years_experience ?? '',
-        phone: p.phone || '',
+        phone: (p.phone || '').replace(/[^0-9]/g, ''),
         bio: p.bio || '',
         verification_status: p.verification_status || 'unverified',
         verification_document: p.verification_document || '',
@@ -79,7 +113,7 @@ export default function DoctorProfilePage() {
         specialty: form.specialty,
         specialty_id: form.specialty_id,
         location: form.location,
-        consultation_fee: form.consultation_fee,
+        consultation_fee: `${form.consultation_fee_amount} ${form.consultation_currency}`,
         license_number: form.license_number,
         clinic_name: form.clinic_name,
         years_experience: form.years_experience === '' ? null : Number(form.years_experience),
@@ -159,6 +193,9 @@ export default function DoctorProfilePage() {
   };
   const activeStatus = statusConfig[form.verification_status] || statusConfig.unverified;
   const StatusIcon = activeStatus.icon;
+  const currencyOptions = Array.from(
+    new Set(['SAR', 'USD', 'EUR', 'GBP', form.consultation_currency])
+  );
 
   return (
     <AppLayout>
@@ -222,25 +259,79 @@ export default function DoctorProfilePage() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 {t.doctor.consultationFee}
               </label>
-              <input
-                type="text"
-                placeholder="150 SAR / Free"
-                value={form.consultation_fee}
-                onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })}
-                className="input-field"
-              />
+              <div className="flex gap-2" dir="ltr">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="0*[1-9][0-9]*"
+                  required
+                  value={form.consultation_fee_amount}
+                  onChange={(e) => setForm({ ...form, consultation_fee_amount: digitsOnly(e.target.value) })}
+                  className="input-field"
+                  dir="ltr"
+                />
+                <select
+                  aria-label={t.doctor.currency}
+                  value={form.consultation_currency}
+                  onChange={(e) => setForm({ ...form, consultation_currency: e.target.value })}
+                  className="input-field max-w-28"
+                >
+                  {currencyOptions.map((currency) => (
+                    <option key={currency} value={currency}>{currency}</option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                {t.doctor.location}
-              </label>
-              <input
-                type="text"
-                placeholder="Riyadh"
-                value={form.location}
-                onChange={(e) => setForm({ ...form, location: e.target.value })}
-                className="input-field"
-              />
+              <div className="grid gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    {t.doctor.country}
+                  </label>
+                  <select
+                    value={locationSelection.countryId}
+                    onChange={(e) => {
+                      setLocationSelection({ countryId: e.target.value, cityId: '' });
+                      setForm({ ...form, location: '' });
+                    }}
+                    className="input-field"
+                  >
+                    <option value="">{t.doctor.selectCountry}</option>
+                    {LOCATION_COUNTRIES.map((country) => (
+                      <option key={country.id} value={country.id}>
+                        {lang === 'ar' ? country.nameAr : country.nameEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    {t.doctor.location}
+                  </label>
+                  <select
+                    value={locationSelection.cityId}
+                    required={Boolean(locationSelection.countryId)}
+                    disabled={!locationSelection.countryId}
+                    onChange={(e) => {
+                      const country = LOCATION_COUNTRIES.find(
+                        (option) => option.id === locationSelection.countryId
+                      );
+                      const city = country?.cities.find((option) => option.id === e.target.value);
+                      setLocationSelection({ ...locationSelection, cityId: e.target.value });
+                      setForm({ ...form, location: city?.value || '' });
+                    }}
+                    className="input-field disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">{t.doctor.selectCity}</option>
+                    {LOCATION_COUNTRIES.find((country) => country.id === locationSelection.countryId)
+                      ?.cities.map((city) => (
+                        <option key={city.id} value={city.id}>
+                          {lang === 'ar' ? city.nameAr : city.value}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -258,11 +349,13 @@ export default function DoctorProfilePage() {
                 {t.doctor.yearsExperience}
               </label>
               <input
-                type="number"
-                min="0"
+                type="text"
+                inputMode="numeric"
+                pattern="0*[1-9][0-9]*"
                 value={form.years_experience}
-                onChange={(e) => setForm({ ...form, years_experience: e.target.value })}
+                onChange={(e) => setForm({ ...form, years_experience: digitsOnly(e.target.value) })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
             <div>
@@ -270,10 +363,13 @@ export default function DoctorProfilePage() {
                 {t.profile.phone}
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/[^0-9]/g, '') })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
           </div>

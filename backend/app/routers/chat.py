@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,6 +8,7 @@ from app import models, schemas
 from app.auth import get_current_user
 from app.database import get_db
 from app.services import gemini_service
+from app.datetime_utils import utc_now
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -265,7 +265,7 @@ def send_message(
     if len(prior_messages) == 0:
         snippet = payload.content.strip().splitlines()[0][:50]
         conv.title = snippet + ("..." if len(payload.content.strip()) > 50 else "")
-    conv.updated_at = datetime.utcnow()
+    conv.updated_at = utc_now()
 
     db.commit()
     db.refresh(user_msg)

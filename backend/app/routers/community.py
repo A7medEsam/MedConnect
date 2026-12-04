@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,8 +6,24 @@ from sqlalchemy.orm import Session
 from app import models, schemas
 from app.auth import get_current_user
 from app.database import get_db
+from app.datetime_utils import utc_now
 
 router = APIRouter(prefix="/api/community", tags=["patient-community"])
+
+
+def _int_value(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _bool_value(value: Any) -> bool:
+    return bool(value)
+
+
+def _str_value(value: Any, default: str = "") -> str:
+    return value if isinstance(value, str) else default
 
 
 def _serialize_community_post(db: Session, post: models.CommunityPost, current_user_id: int) -> Dict[str, Any]:
@@ -31,7 +46,7 @@ def _serialize_community_post(db: Session, post: models.CommunityPost, current_u
         "body": post.body,
         "body_ar": post.body_ar,
         "is_demo": post.is_demo,
-        "is_owner": post.author_id == current_user_id and not post.is_demo,
+        "is_owner": _int_value(post.author_id) == current_user_id and not _bool_value(post.is_demo),
         "likes_count": len(likes),
         "user_liked": any(l.user_id == current_user_id for l in likes),
         "report_count": post.report_count,
@@ -64,13 +79,13 @@ def list_community_posts(
     search = (q or "").strip().lower()
     out = []
     for p in posts:
-        if channel_id and channel_id != "all" and p.channel_id != channel_id:
+        if channel_id and channel_id != "all" and _str_value(p.channel_id) != channel_id:
             continue
         if search:
             hay = f"{p.title} {p.title_ar or ''} {p.body} {p.body_ar or ''} {p.author_name}".lower()
             if search not in hay:
                 continue
-        out.append(_serialize_community_post(db, p, current_user.id))
+        out.append(_serialize_community_post(db, p, _int_value(current_user.id)))
     return out
 
 
@@ -93,7 +108,7 @@ def create_community_post(
     db.add(post)
     db.commit()
     db.refresh(post)
-    return _serialize_community_post(db, post, current_user.id)
+    return _serialize_community_post(db, post, _int_value(current_user.id))
 
 
 @router.put("/posts/{post_id}")
@@ -106,28 +121,28 @@ def update_community_post(
     post = db.query(models.CommunityPost).filter(models.CommunityPost.id == post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Community post not found.")
-    if post.author_id != current_user.id or post.is_demo:
+    if _int_value(post.author_id) != _int_value(current_user.id) or _bool_value(post.is_demo):
         raise HTTPException(status_code=403, detail="You can only edit your own posts.")
 
     if payload.title is not None:
         cleaned_title = payload.title.strip()
         if len(cleaned_title) < 3:
             raise HTTPException(status_code=422, detail="Title must be at least 3 characters.")
-        post.title = cleaned_title
+        setattr(post, "title", cleaned_title)
     if payload.body is not None:
         cleaned_body = payload.body.strip()
         if len(cleaned_body) < 5:
             raise HTTPException(status_code=422, detail="Post body must be at least 5 characters.")
-        post.body = cleaned_body
+        setattr(post, "body", cleaned_body)
     if payload.channel_id is not None:
-        post.channel_id = payload.channel_id
+        setattr(post, "channel_id", payload.channel_id)
     if payload.post_type is not None and payload.post_type in {"discussion", "question", "article"}:
-        post.post_type = payload.post_type
-    post.updated_at = datetime.utcnow()
+        setattr(post, "post_type", payload.post_type)
+    setattr(post, "updated_at", utc_now())
 
     db.commit()
     db.refresh(post)
-    return _serialize_community_post(db, post, current_user.id)
+    return _serialize_community_post(db, post, _int_value(current_user.id))
 
 
 @router.delete("/posts/{post_id}")
@@ -139,7 +154,7 @@ def delete_community_post(
     post = db.query(models.CommunityPost).filter(models.CommunityPost.id == post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Community post not found.")
-    if post.author_id != current_user.id or post.is_demo:
+    if _int_value(post.author_id) != _int_value(current_user.id) or _bool_value(post.is_demo):
         raise HTTPException(status_code=403, detail="You can only delete your own posts.")
 
     db.query(models.CommunityComment).filter(models.CommunityComment.post_id == post.id).delete()
@@ -170,7 +185,7 @@ def add_community_comment(
         is_demo=False,
     ))
     db.commit()
-    return _serialize_community_post(db, post, current_user.id)
+    return _serialize_community_post(db, post, _int_value(current_user.id))
 
 
 @router.post("/posts/{post_id}/like")
@@ -193,7 +208,7 @@ def toggle_community_like(
     else:
         db.add(models.CommunityLike(post_id=post.id, user_id=current_user.id))
     db.commit()
-    return _serialize_community_post(db, post, current_user.id)
+    return _serialize_community_post(db, post, _int_value(current_user.id))
 
 
 @router.post("/posts/{post_id}/report")
@@ -216,6 +231,6 @@ def report_community_post(
         raise HTTPException(status_code=409, detail="You have already reported this post.")
 
     db.add(models.CommunityFlag(post_id=post.id, reporter_id=current_user.id, reason=payload.reason.strip()))
-    post.report_count = (post.report_count or 0) + 1
+    setattr(post, "report_count", _int_value(post.report_count) + 1)
     db.commit()
     return {"reported": True, "post_id": post.id, "report_count": post.report_count}

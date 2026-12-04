@@ -1,8 +1,9 @@
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 from sqlalchemy.orm import Session
 
 from app import models
+from app.datetime_utils import utc_now
 from app.auth import hash_password
 
 
@@ -732,7 +733,7 @@ def seed_all(db: Session) -> None:
     main_demo_doc = doctor_users["doctor_demo"]
 
     # 7. Synthetic Patients (5 distinct demo profiles)
-    now = datetime.utcnow()
+    now = utc_now()
     for idx, pdata in enumerate(SYNTHETIC_PATIENTS):
         p_user = db.query(models.User).filter(models.User.username == pdata["username"]).first()
         is_new_seed_patient = False

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Users,
@@ -25,18 +25,27 @@ export default function DoctorDashboardPage() {
   const [patients, setPatients] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [schedule, setSchedule] = useState({ weekly_hours: {} });
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [rescheduleTimes, setRescheduleTimes] = useState({});
+  const seenAppointmentStates = useRef(null);
 
   useEffect(() => {
     let active = true;
     async function load() {
       try {
-        const [pats, appts] = await Promise.all([
+        const [pats, appts, doctorSchedule] = await Promise.all([
           api.listSharedPatients(),
           api.listAppointments(),
+          api.getDoctorSchedule(),
         ]);
         if (active) {
           setPatients(pats);
           setAppointments(appts);
+          setSchedule(doctorSchedule);
+          seenAppointmentStates.current = new Map(
+            appts.map((appointment) => [appointment.id, appointment.status])
+          );
         }
       } catch (err) {
         if (active) toast.error(err.message);
@@ -50,11 +59,117 @@ export default function DoctorDashboardPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (loading) return undefined;
+
+    const pollAppointments = async () => {
+      try {
+        const latest = await api.listAppointments();
+        const previous = seenAppointmentStates.current;
+        if (previous) {
+          const newlyPending = latest.filter((appointment) =>
+            appointment.status === 'pending'
+            && previous.get(appointment.id) !== 'pending'
+          );
+          newlyPending.forEach((appointment) => {
+            toast.info(`${t.dashboard.newAppointmentRequest}: ${appointment.patient_name}`);
+            if ('Notification' in window && Notification.permission === 'granted') {
+              new Notification(t.dashboard.newAppointmentRequest, {
+                body: `${appointment.patient_name} — ${formatAppointmentDate(appointment.scheduled_at)}`,
+              });
+            }
+          });
+        }
+        seenAppointmentStates.current = new Map(
+          latest.map((appointment) => [appointment.id, appointment.status])
+        );
+        setAppointments(latest);
+      } catch (err) {
+        toast.error(err.message);
+      }
+    };
+
+    const intervalId = window.setInterval(pollAppointments, 30000);
+    return () => window.clearInterval(intervalId);
+  }, [loading, t.dashboard.newAppointmentRequest, schedule.timezone]);
+
+  const formatAppointmentDate = (value) =>
+    new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: schedule.timezone || 'Asia/Riyadh',
+    }).format(new Date(value));
+
   const updateStatus = async (id, status) => {
     try {
       const updated = await api.updateAppointment(id, { status });
       setAppointments((prev) => prev.map((a) => (a.id === id ? updated : a)));
-      toast.success(status);
+      toast.success(t.care.appointmentStatuses[status] || status);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const saveSchedule = async (event) => {
+    event.preventDefault();
+    setScheduleSaving(true);
+    try {
+      const updated = await api.updateDoctorSchedule(schedule);
+      setSchedule(updated);
+      toast.success(t.dashboard.scheduleSaved);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const enableNotifications = async () => {
+    if (!('Notification' in window)) {
+      toast.error(t.dashboard.notificationsUnavailable);
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === 'granted') {
+        toast.success(t.dashboard.notificationsEnabled);
+      } else {
+        toast.info(t.dashboard.notificationsDenied);
+      }
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const updateWorkingDay = (day, patch) => {
+    const weeklyHours = { ...schedule.weekly_hours };
+    const current = weeklyHours[day];
+    if (patch.enabled === false) {
+      delete weeklyHours[day];
+    } else {
+      weeklyHours[day] = {
+        start: current?.start || '09:00',
+        end: current?.end || '17:00',
+        ...patch,
+      };
+      delete weeklyHours[day].enabled;
+    }
+    setSchedule({ ...schedule, weekly_hours: weeklyHours });
+  };
+
+  const proposeReschedule = async (appointmentId) => {
+    const scheduledAt = rescheduleTimes[appointmentId];
+    if (!scheduledAt) {
+      toast.error(t.dashboard.selectRescheduleTime);
+      return;
+    }
+    try {
+      const updated = await api.updateAppointment(appointmentId, { scheduled_at: scheduledAt });
+      setAppointments((prev) => prev.map((appointment) =>
+        appointment.id === appointmentId ? updated : appointment
+      ));
+      setRescheduleTimes((prev) => ({ ...prev, [appointmentId]: '' }));
+      toast.success(t.dashboard.rescheduleProposed);
     } catch (err) {
       toast.error(err.message);
     }
@@ -150,6 +265,63 @@ export default function DoctorDashboardPage() {
           </Link>
         </div>
 
+        <div className="card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                {t.dashboard.scheduleTitle}
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                {t.dashboard.scheduleDescription} ({schedule.timezone || 'Asia/Riyadh'} · {schedule.slot_minutes || 30} {t.dashboard.minutesPerSlot})
+              </p>
+            </div>
+            <button type="button" className="btn-secondary text-sm" onClick={enableNotifications}>
+              {t.dashboard.enableNotifications}
+            </button>
+          </div>
+          <form onSubmit={saveSchedule} className="space-y-3">
+            {t.dashboard.weekdays.map((weekday, day) => {
+              const hours = schedule.weekly_hours[day];
+              return (
+                <div key={day} className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-2 w-32 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(hours)}
+                      onChange={(event) => updateWorkingDay(day, { enabled: event.target.checked })}
+                    />
+                    {weekday}
+                  </label>
+                  {hours && (
+                    <>
+                      <input
+                        type="time"
+                        required
+                        value={hours.start}
+                        onChange={(event) => updateWorkingDay(day, { start: event.target.value })}
+                        className="input-field max-w-36"
+                        aria-label={`${weekday} ${t.dashboard.workdayStart}`}
+                      />
+                      <span className="text-xs text-slate-500">{t.dashboard.to}</span>
+                      <input
+                        type="time"
+                        required
+                        value={hours.end}
+                        onChange={(event) => updateWorkingDay(day, { end: event.target.value })}
+                        className="input-field max-w-36"
+                        aria-label={`${weekday} ${t.dashboard.workdayEnd}`}
+                      />
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            <button type="submit" className="btn-primary" disabled={scheduleSaving}>
+              {scheduleSaving ? t.common.saving : t.dashboard.saveSchedule}
+            </button>
+          </form>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Shared Patients Summary */}
           <div className="card space-y-4">
@@ -196,6 +368,11 @@ export default function DoctorDashboardPage() {
           <div className="card space-y-4">
             <h2 className="text-base font-semibold text-slate-900">
               {t.dashboard.upcomingAppointments}
+              {appointments.filter((appointment) => appointment.status === 'pending').length > 0 && (
+                <span className="ms-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+                  {appointments.filter((appointment) => appointment.status === 'pending').length} {t.dashboard.pendingRequests}
+                </span>
+              )}
             </h2>
             {appointments.length === 0 ? (
               <p className="text-sm text-slate-500 py-4">
@@ -214,15 +391,25 @@ export default function DoctorDashboardPage() {
                           {appt.patient_name}
                         </p>
                         <p className="text-xs text-slate-500">
-                          {new Date(appt.scheduled_at).toLocaleString()} • {appt.appointment_type}
+                          {formatAppointmentDate(appt.scheduled_at)} • {appt.appointment_type}
                         </p>
                       </div>
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-primary-100 text-primary-800">
-                        {appt.status}
+                        {t.care.appointmentStatuses[appt.status] || appt.status}
                       </span>
                     </div>
+                    {appt.proposed_scheduled_at && (
+                      <p className="text-xs text-amber-700">
+                        {t.care.proposedTime}: {formatAppointmentDate(appt.proposed_scheduled_at)}
+                      </p>
+                    )}
+                    {appt.notes && (
+                      <p className="text-xs text-slate-600">
+                        {t.common.notes}: {appt.notes}
+                      </p>
+                    )}
 
-                    {appt.status === 'scheduled' && (
+                    {['pending', 'scheduled'].includes(appt.status) && (
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -234,11 +421,32 @@ export default function DoctorDashboardPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => updateStatus(appt.id, 'cancelled')}
+                          onClick={() => updateStatus(appt.id, 'rejected')}
                           className="text-xs px-2.5 py-1 rounded bg-rose-100 text-rose-700 hover:bg-rose-200 inline-flex items-center gap-1"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>{t.care.cancelVisit}</span>
+                          <span>{t.dashboard.rejectAppointment}</span>
+                        </button>
+                      </div>
+                    )}
+                    {['pending', 'scheduled', 'confirmed'].includes(appt.status) && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="datetime-local"
+                          value={rescheduleTimes[appt.id] || ''}
+                          onChange={(event) => setRescheduleTimes((prev) => ({
+                            ...prev,
+                            [appt.id]: event.target.value,
+                          }))}
+                          className="input-field max-w-64 text-xs"
+                          aria-label={t.dashboard.proposeNewTime}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => proposeReschedule(appt.id)}
+                          className="text-xs px-2.5 py-1 rounded bg-amber-100 text-amber-800 hover:bg-amber-200"
+                        >
+                          {t.dashboard.proposeNewTime}
                         </button>
                       </div>
                     )}

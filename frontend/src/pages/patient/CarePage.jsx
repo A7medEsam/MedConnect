@@ -15,14 +15,18 @@ import { useLang } from '../../context/LangContext';
 import { useToast } from '../../components/Toast';
 
 export default function CarePage() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const toast = useToast();
 
   const [doctors, setDoctors] = useState([]);
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [bookingDoctor, setBookingDoctor] = useState(null);
+  const [availableSlots, setAvailableSlots] = useState([]);
+  const [availabilityTimezone, setAvailabilityTimezone] = useState('');
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [visitForm, setVisitForm] = useState({
+    appointment_date: '',
     scheduled_at: '',
     appointment_type: 'general',
     payment_method: 'clinic',
@@ -47,6 +51,34 @@ export default function CarePage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!bookingDoctor || !visitForm.appointment_date) {
+      setAvailableSlots([]);
+      setAvailabilityTimezone('');
+      return undefined;
+    }
+
+    let active = true;
+    setAvailabilityLoading(true);
+    api.listAvailableSlots(bookingDoctor.id, visitForm.appointment_date)
+      .then((availability) => {
+        if (active) {
+          setAvailableSlots(availability.slots || []);
+          setAvailabilityTimezone(availability.timezone || '');
+        }
+      })
+      .catch((err) => {
+        if (active) toast.error(err.message);
+      })
+      .finally(() => {
+        if (active) setAvailabilityLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [bookingDoctor, visitForm.appointment_date]);
 
   const toggleShare = async (doc) => {
     try {
@@ -78,6 +110,7 @@ export default function CarePage() {
       setAppointments((prev) => [...prev, created]);
       setBookingDoctor(null);
       setVisitForm({
+        appointment_date: '',
         scheduled_at: '',
         appointment_type: 'general',
         payment_method: 'clinic',
@@ -86,6 +119,11 @@ export default function CarePage() {
       toast.success(t.care.confirmBooking);
     } catch (err) {
       toast.error(err.message);
+      if (err.status === 409 && bookingDoctor && visitForm.appointment_date) {
+        api.listAvailableSlots(bookingDoctor.id, visitForm.appointment_date)
+          .then((availability) => setAvailableSlots(availability.slots || []))
+          .catch((refreshError) => toast.error(refreshError.message));
+      }
     }
   };
 
@@ -98,6 +136,32 @@ export default function CarePage() {
       toast.error(err.message);
     }
   };
+
+  const handleRescheduleResponse = async (id, accept) => {
+    try {
+      const updated = await api.respondToReschedule(id, { accept });
+      setAppointments((prev) => prev.map((appointment) =>
+        appointment.id === id ? updated : appointment
+      ));
+      toast.success(accept ? t.care.rescheduleAccepted : t.care.rescheduleDeclined);
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const localToday = () => {
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${now.getFullYear()}-${month}-${day}`;
+  };
+
+  const formatAppointmentDate = (value, timezone) =>
+    new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: timezone || undefined,
+    }).format(new Date(value));
 
   if (loading) {
     return (
@@ -130,6 +194,7 @@ export default function CarePage() {
                 <div
                   key={doc.id}
                   className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-4"
+                  dir={lang === 'ar' ? 'rtl' : 'ltr'}
                 >
                   <div className="flex items-start gap-3">
                     <div className="w-11 h-11 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
@@ -195,7 +260,10 @@ export default function CarePage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setBookingDoctor(doc)}
+                      onClick={() => {
+                        setVisitForm({ ...visitForm, appointment_date: '', scheduled_at: '' });
+                        setBookingDoctor(doc);
+                      }}
                       className="btn-secondary text-xs py-2 px-3 inline-flex items-center gap-1.5"
                     >
                       <Calendar className="w-3.5 h-3.5" />
@@ -228,20 +296,43 @@ export default function CarePage() {
                       {appt.doctor_specialty ? ` — ${appt.doctor_specialty}` : ''}
                     </p>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {new Date(appt.scheduled_at).toLocaleString()} •{' '}
+                      {formatAppointmentDate(appt.scheduled_at, appt.doctor_timezone)} •{' '}
                       {t.care.visitTypes[appt.appointment_type] || appt.appointment_type} •{' '}
                       <strong>{appt.consultation_fee || '150 SAR'}</strong> (
                       {t.care.paymentMethods[appt.payment_method] || appt.payment_method})
                     </p>
+                    {appt.proposed_scheduled_at && (
+                      <p className="text-xs text-amber-700 mt-1">
+                        {t.care.proposedTime}: {formatAppointmentDate(appt.proposed_scheduled_at, appt.doctor_timezone)}
+                      </p>
+                    )}
                     {appt.notes && (
                       <p className="text-xs text-slate-600 mt-1">{appt.notes}</p>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-primary-100 text-primary-800">
-                      {appt.status}
+                      {t.care.appointmentStatuses[appt.status] || appt.status}
                     </span>
-                    {appt.status !== 'cancelled' && appt.status !== 'completed' && (
+                    {appt.status === 'reschedule_pending' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleRescheduleResponse(appt.id, true)}
+                          className="text-xs text-emerald-700 hover:underline font-medium"
+                        >
+                          {t.care.acceptProposal}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRescheduleResponse(appt.id, false)}
+                          className="text-xs text-rose-600 hover:underline font-medium"
+                        >
+                          {t.care.declineProposal}
+                        </button>
+                      </>
+                    )}
+                    {!['cancelled', 'completed', 'rejected'].includes(appt.status) && (
                       <button
                         type="button"
                         onClick={() => handleCancelVisit(appt.id)}
@@ -268,7 +359,10 @@ export default function CarePage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setBookingDoctor(null)}
+                onClick={() => {
+                  setBookingDoctor(null);
+                  setVisitForm({ ...visitForm, appointment_date: '', scheduled_at: '' });
+                }}
                 className="p-1 rounded-lg text-slate-400 hover:bg-slate-100"
               >
                 <X className="w-5 h-5" />
@@ -290,14 +384,48 @@ export default function CarePage() {
                   {t.care.dateTime}
                 </label>
                 <input
-                  type="datetime-local"
+                  type="date"
                   required
-                  value={visitForm.scheduled_at}
+                  min={localToday()}
+                  value={visitForm.appointment_date}
                   onChange={(e) =>
-                    setVisitForm({ ...visitForm, scheduled_at: e.target.value })
+                    setVisitForm({
+                      ...visitForm,
+                      appointment_date: e.target.value,
+                      scheduled_at: '',
+                    })
                   }
                   className="input-field"
                 />
+                {availabilityTimezone && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {t.care.timesShownIn}: {availabilityTimezone}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  {t.care.availableTimes}
+                </label>
+                <select
+                  required
+                  disabled={!visitForm.appointment_date || availabilityLoading || availableSlots.length === 0}
+                  value={visitForm.scheduled_at}
+                  onChange={(e) => setVisitForm({ ...visitForm, scheduled_at: e.target.value })}
+                  className="input-field disabled:bg-slate-100"
+                >
+                  <option value="">
+                    {availabilityLoading ? t.common.loading : t.care.selectAvailableTime}
+                  </option>
+                  {availableSlots.map((slot) => (
+                    <option key={slot.scheduled_at} value={slot.scheduled_at}>
+                      {slot.local_time}
+                    </option>
+                  ))}
+                </select>
+                {visitForm.appointment_date && !availabilityLoading && availableSlots.length === 0 && (
+                  <p className="mt-1 text-xs text-amber-700">{t.care.noAvailableSlots}</p>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -356,7 +484,10 @@ export default function CarePage() {
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setBookingDoctor(null)}
+                  onClick={() => {
+                    setBookingDoctor(null);
+                    setVisitForm({ ...visitForm, appointment_date: '', scheduled_at: '' });
+                  }}
                   className="btn-secondary flex-1"
                 >
                   {t.common.cancel}

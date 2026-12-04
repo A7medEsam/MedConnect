@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ---------- Auth ----------
@@ -49,8 +49,8 @@ class PatientProfileUpdate(BaseModel):
     date_of_birth: Optional[str] = None
     gender: Optional[str] = None
     blood_type: Optional[str] = None
-    height_cm: Optional[float] = None
-    weight_kg: Optional[float] = None
+    height_cm: Optional[float] = Field(default=None, ge=0)
+    weight_kg: Optional[float] = Field(default=None, ge=0)
     phone: Optional[str] = None
     emergency_contact: Optional[str] = None
     medical_notes: Optional[str] = None
@@ -171,10 +171,17 @@ class DoctorProfileUpdate(BaseModel):
     location: Optional[str] = None
     license_number: Optional[str] = None
     clinic_name: Optional[str] = None
-    years_experience: Optional[int] = None
+    years_experience: Optional[int] = Field(default=None, gt=0, strict=True)
     phone: Optional[str] = None
     bio: Optional[str] = None
-    consultation_fee: Optional[str] = None
+    consultation_fee: Optional[str] = Field(default=None, pattern=r"^\d+ [A-Z]{3}$")
+
+    @field_validator("consultation_fee")
+    @classmethod
+    def consultation_fee_must_be_positive(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and int(value.split(" ", 1)[0]) <= 0:
+            raise ValueError("Consultation fee amount must be positive.")
+        return value
 
 
 class DoctorProfileOut(BaseModel):
@@ -274,6 +281,32 @@ class AppointmentUpdate(BaseModel):
     status: Optional[str] = None
     notes: Optional[str] = None
     scheduled_at: Optional[str] = None
+
+
+class AppointmentWorkingWindow(BaseModel):
+    start: str = Field(..., pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(..., pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+    @model_validator(mode="after")
+    def end_must_follow_start(self):
+        if self.end <= self.start:
+            raise ValueError("Working-hour end must be later than start.")
+        return self
+
+
+class DoctorScheduleUpdate(BaseModel):
+    weekly_hours: Dict[int, AppointmentWorkingWindow] = Field(..., max_length=7)
+
+    @field_validator("weekly_hours")
+    @classmethod
+    def weekdays_must_be_valid(cls, value: Dict[int, AppointmentWorkingWindow]):
+        if any(day < 0 or day > 6 for day in value):
+            raise ValueError("Weekday keys must be between 0 (Monday) and 6 (Sunday).")
+        return value
+
+
+class AppointmentRescheduleResponse(BaseModel):
+    accept: bool
 
 
 # ---------- Forum & Community ----------

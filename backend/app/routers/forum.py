@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,6 +7,7 @@ from sqlalchemy.orm import Session
 from app import models, schemas
 from app.auth import require_role
 from app.database import get_db
+from app.datetime_utils import utc_now
 
 router = APIRouter(prefix="/api/forum", tags=["doctor-forum"])
 
@@ -121,7 +121,7 @@ def update_forum_post(
         post.specialty_id = payload.specialty_id
     if payload.tags is not None:
         post.tags_json = json.dumps([t.strip() for t in payload.tags if t.strip()])
-    post.updated_at = datetime.utcnow()
+    post.updated_at = utc_now()
 
     db.commit()
     db.refresh(post)

@@ -20,6 +20,30 @@ MedConnect is a full-stack bilingual healthcare prototype built with **React + V
 - **Care Team, Sharing, Community & QR Backend:** Explicit patient-to-doctor access sharing, appointment booking with consultation fees and simulated payment status, Doctors-only Forum, Patient Community, and SHA-256 hashed temporary QR access backend.
 - **Bilingual UI (Arabic RTL / English LTR):** Dynamic `<html dir>` switching with `Cairo` (AR) and `Inter` (EN) typography.
 
+## Portable Windows EXE
+
+The Windows x64 build packages the production React UI and FastAPI backend into one portable EXE. It does not need a separate Python or Node.js installation on the target PC, and it does not install the application into `C:\Program Files` or another system folder.
+
+1. On a Windows x64 build machine, install Python 3.11+ and Node.js 18+.
+2. From PowerShell at the project root, run:
+   ```powershell
+   .\packaging\build_windows.ps1
+   ```
+3. Copy the `Installing` folder to a writable location on the target Windows 10/11 x64 PC, then double-click `Installing\MedConnect.exe`. The app starts immediately and opens in the browser; keep its console window open while using it.
+
+The app stores its data beside the EXE in the `Installing` folder, rather than installing application files under `C:\`:
+
+- SQLite database: `Installing\medconnect.db`
+- Uploaded files: `Installing\uploads\`
+- Gemini configuration: `Installing\ai.env`
+- Local authentication secret: `Installing\secret.key`
+
+For AI, edit `Installing\ai.env`, set `GEMINI_API_KEY`, save, and restart MedConnect. The key is not embedded in the executable. Gemini requires internet access and provider availability in the user’s region; the rest of the app and local database work without Gemini. Keep the folder in a location where your Windows account can write files.
+
+The chat feature loads the signed-in user’s records from SQLite and sends only the resulting health context to Gemini for that request. Gemini does not receive database credentials or direct SQL/database access.
+
+This package targets Windows 10/11 x64. macOS, Linux, and ARM64 require separately built packages.
+
 ---
 
 ## Technology Stack
@@ -29,7 +53,7 @@ MedConnect is a full-stack bilingual healthcare prototype built with **React + V
 | **Frontend** | React 18.3, Vite 6, React Router DOM 7, Tailwind CSS v3, Lucide Icons, `qrcode`, `jsqr` |
 | **Backend** | Python 3.11+ (`3.13` recommended), FastAPI 0.115.6, Uvicorn, SQLAlchemy 2.0, Pydantic v2, `python-jose`, `bcrypt` |
 | **Database & Storage** | SQLite (29 ORM tables in `backend/app/models.py`) + local disk file storage |
-| **AI SDK** | Official `google-genai==3.6.1` Python SDK (`client.interactions.create()`, `GEMINI_MODEL=gemini-3.8-flash`) |
+| **AI SDK** | Official `google-genai==3.6.1` Python SDK (`client.interactions.create()`, default `GEMINI_MODEL=gemini-3.8-flash`) |
 
 ---
 
@@ -52,6 +76,8 @@ Edit `backend/.env` and set your API key:
 SECRET_KEY=medconnect-local-dev-secret-key-change-me
 GEMINI_API_KEY=your_actual_gemini_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
+GEMINI_CHAT_TIMEOUT_SECONDS=45
+GEMINI_REPORT_TIMEOUT_SECONDS=90
 DATABASE_URL=sqlite:///./medconnect.db
 UPLOAD_DIR=app/storage/uploads
 MAX_UPLOAD_SIZE=20971520
@@ -59,7 +85,9 @@ CORS_ORIGINS=http://localhost:5173,http://localhost:3000
 ```
 
 > **Configuration Notes:**
-> - `GEMINI_API_KEY` in `backend/.env` is authoritative on the backend and is never sent to the browser. Any `GOOGLE_API_KEY` env var is ignored.
+> - Set `GEMINI_API_KEY` on the backend only; it is never sent to the browser. Process environment values take precedence over `backend/.env`, which is the local-development fallback. `GOOGLE_API_KEY` is ignored.
+> - `GEMINI_MODEL` defaults to the currently documented stable `gemini-3.8-flash`; verify that the selected model is enabled for your Gemini API key.
+> - AI timeout settings are capped at 45 seconds for chat and 90 seconds for report analysis so the backend responds before the frontend request deadlines. Uploads use a fixed 30-second browser deadline.
 > - **Restart the backend (`uvicorn`)** after editing `backend/.env` (`uvicorn --reload` watches `.py` files, not `.env`).
 
 ### 2. Frontend Installation
@@ -114,7 +142,7 @@ One-click buttons are available on the Sign In screen, or use:
 
 ## Current Limitations & Known Issues
 
-1. **Upstream Gemini `gemini-3.8-flash` Availability:** Diagnostic probes using `client.interactions.create()` and `client.models.generate_content()` currently encounter transient upstream HTTP `503` (`service_unavailable`, high demand) on `gemini-3.8-flash`. Live Gemini AI outputs remain unverified until upstream capacity clears or another active model (e.g. `gemini-3.5-flash-lite`) is configured in `backend/.env`. All AI timeout/error tests ran against mocked SDK responses.
+1. **Upstream Gemini availability and regional access:** Gemini requires network access and a supported region. Provider availability or regional restrictions can prevent AI requests; database-backed non-AI features remain local.
 2. **UI-to-Client Naming Mismatches (`frontend/src/api/client.js`):**
    - **QR Sharing (`QrSharePage.jsx`, `PatientsPage.jsx`):** Backend [`qr.py`](backend/app/routers/qr.py) routes (`/api/qr/tokens`, `/api/qr/access`, `/api/qr/reports/{id}/file`) pass backend API tests, but `client.js` currently exposes `listQrSessions` / `redeemQrToken` (`/api/qr/sessions` & `GET /api/qr/redeem/...`) and omits `fetchQrReportBlob`, so QR flows from the React UI need `client.js` alignment before browser use.
    - **Community Edit & Report (`CommunityPage.jsx`):** `CommunityPage.jsx` calls `api.updateCommunityPost` (not yet defined in `client.js`) and `api.reportCommunityPost` (while `client.js` calls `/flag` instead of `community.py`'s `/report`).

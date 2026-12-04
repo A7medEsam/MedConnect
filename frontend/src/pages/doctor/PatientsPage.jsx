@@ -37,13 +37,19 @@ export default function DoctorPatientsPage() {
   // Camera Scanning State
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraInfo, setCameraInfo] = useState('');
+  const [cameraStarting, setCameraStarting] = useState(false);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const scanTimerRef = useRef(null);
+  const scanInProgressRef = useRef(false);
+  const cameraStartingRef = useRef(false);
+  const qrRecordRef = useRef(null);
+  const mountedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
+    mountedRef.current = true;
     api
       .listSharedPatients()
       .then((data) => {
@@ -57,6 +63,7 @@ export default function DoctorPatientsPage() {
       });
     return () => {
       active = false;
+      mountedRef.current = false;
       stopCamera();
     };
   }, []);
@@ -70,66 +77,116 @@ export default function DoctorPatientsPage() {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
     }
-    setCameraOn(false);
+    if (mountedRef.current) setCameraOn(false);
   };
+
+  useEffect(() => {
+    if (!cameraOn || !videoRef.current || !streamRef.current) return undefined;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    video.srcObject = stream;
+    video.play().catch(() => {
+      setCameraInfo(t.qr.cameraStartFailed);
+      stopCamera();
+    });
+    return () => {
+      if (video.srcObject === stream) video.srcObject = null;
+    };
+  }, [cameraOn]);
+
+  useEffect(() => {
+    if (qrRecord && qrRecordRef.current) {
+      qrRecordRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [qrRecord]);
 
   const redeemToken = async (rawToken) => {
     const token = (rawToken || '').trim();
     if (!token) return;
+    stopCamera();
     setQrError('');
     setRedeeming(true);
     try {
       const data = await api.redeemQrToken(token);
       setQrRecord(data);
       setActiveQrToken(token);
+      setQrInput('');
       toast.success(t.qr.accessGrantedBanner);
-      stopCamera();
     } catch (err) {
       setQrRecord(null);
       setQrError(err.message);
       toast.error(err.message);
     } finally {
       setRedeeming(false);
+      scanInProgressRef.current = false;
     }
   };
 
   const startCamera = async () => {
     setCameraInfo('');
+    if (cameraOn || cameraStartingRef.current || redeeming) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraInfo(t.qr.cameraUnsupported);
+      setCameraInfo(
+        window.isSecureContext
+          ? t.qr.cameraUnsupported
+          : t.qr.cameraRequiresSecureContext
+      );
       return;
     }
+    cameraStartingRef.current = true;
+    setCameraStarting(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
+        video: { facingMode: { ideal: 'environment' } },
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       setCameraOn(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      }, 100);
 
       scanTimerRef.current = setInterval(async () => {
+        if (scanInProgressRef.current) return;
         const video = videoRef.current;
         const canvas = canvasRef.current;
         if (!video || !canvas || video.readyState < 2) return;
-        const ctx = canvas.getContext('2d');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const code = jsQR(imgData.data, imgData.width, imgData.height);
-        if (code && code.data) {
-          setQrInput(code.data);
-          await redeemToken(code.data);
+        try {
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas context is unavailable.');
+          }
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          if (!canvas.width || !canvas.height) return;
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = jsQR(imgData.data, imgData.width, imgData.height);
+          if (code && code.data) {
+            scanInProgressRef.current = true;
+            stopCamera();
+            await redeemToken(code.data);
+          }
+        } catch {
+          setCameraInfo(t.qr.cameraStartFailed);
+          stopCamera();
         }
       }, 400);
-    } catch {
-      setCameraInfo(t.qr.cameraUnsupported);
-      stopCamera();
+    } catch (err) {
+      if (mountedRef.current) {
+        const message = !window.isSecureContext
+          ? t.qr.cameraRequiresSecureContext
+          : err.name === 'NotAllowedError' || err.name === 'SecurityError'
+          ? t.qr.cameraPermissionDenied
+          : err.name === 'NotFoundError'
+          ? t.qr.cameraNotFound
+          : t.qr.cameraUnsupported;
+        setCameraInfo(message);
+        stopCamera();
+      }
+    } finally {
+      cameraStartingRef.current = false;
+      if (mountedRef.current) setCameraStarting(false);
     }
   };
 
@@ -195,10 +252,11 @@ export default function DoctorPatientsPage() {
               <button
                 type="button"
                 onClick={startCamera}
+                disabled={cameraStarting || redeeming}
                 className="btn-secondary text-xs py-1.5 px-3 inline-flex items-center gap-1.5"
               >
                 <Camera className="w-4 h-4" />
-                <span>{t.qr.scanCameraBtn}</span>
+                <span>{cameraStarting ? t.common.loading : t.qr.scanCameraBtn}</span>
               </button>
             ) : (
               <button
@@ -222,31 +280,38 @@ export default function DoctorPatientsPage() {
             <div className="flex flex-col items-center">
               <video ref={videoRef} className="w-full max-w-sm rounded-xl border border-slate-300" />
               <canvas ref={canvasRef} className="hidden" />
+              <p className="text-xs text-slate-500 mt-2">{t.qr.scanGuidance}</p>
             </div>
           )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              redeemToken(qrInput);
-            }}
-            className="flex flex-wrap gap-2"
-          >
-            <input
-              type="text"
-              value={qrInput}
-              onChange={(e) => setQrInput(e.target.value)}
-              placeholder={`${t.qr.manualCodeLabel} (${t.qr.manualPlaceholder})`}
-              className="input-field flex-1 font-mono text-sm"
-            />
-            <button
-              type="submit"
-              disabled={redeeming || !qrInput.trim()}
-              className="btn-primary text-sm"
+          <details className="rounded-lg border border-slate-200 bg-white p-3">
+            <summary className="cursor-pointer text-xs font-medium text-slate-700">
+              {t.qr.manualEntryTitle}
+            </summary>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                redeemToken(qrInput);
+              }}
+              className="flex flex-wrap gap-2 mt-3"
             >
-              {redeeming ? t.common.loading : t.qr.redeemBtn}
-            </button>
-          </form>
+              <input
+                type="text"
+                value={qrInput}
+                onChange={(e) => setQrInput(e.target.value)}
+                placeholder={t.qr.manualPlaceholder}
+                aria-label={t.qr.manualCodeLabel}
+                className="input-field flex-1 font-mono text-sm"
+              />
+              <button
+                type="submit"
+                disabled={redeeming || !qrInput.trim()}
+                className="btn-primary text-sm"
+              >
+                {redeeming ? t.common.loading : t.qr.redeemBtn}
+              </button>
+            </form>
+          </details>
 
           {qrError && (
             <div className="flex items-center gap-2 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm">
@@ -256,7 +321,7 @@ export default function DoctorPatientsPage() {
           )}
 
           {qrRecord && (
-            <div className="p-4 rounded-xl bg-white border border-primary-300 space-y-3">
+            <div ref={qrRecordRef} className="p-4 rounded-xl bg-white border border-primary-300 space-y-3 scroll-mt-24">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-semibold text-primary-700">
@@ -267,6 +332,18 @@ export default function DoctorPatientsPage() {
                 <span className="text-xs text-slate-500">
                   Expires: {new Date(qrRecord.expires_at).toLocaleString()}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQrRecord(null);
+                    setActiveQrToken('');
+                    setQrError('');
+                    startCamera();
+                  }}
+                  className="btn-secondary text-xs"
+                >
+                  {t.qr.scanAnother}
+                </button>
               </div>
 
               {qrRecord.profile && (

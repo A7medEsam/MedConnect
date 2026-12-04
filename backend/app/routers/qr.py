@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -12,6 +12,7 @@ from app import models, schemas
 from app.auth import require_role
 from app.config import get_settings
 from app.database import get_db
+from app.datetime_utils import utc_now
 from app.routers.reports import serialize_report
 from app.services import file_service
 
@@ -28,7 +29,7 @@ def _hash_token(raw_token: str) -> str:
 def _token_status(tok: models.QrAccessToken) -> str:
     if not tok.is_active or tok.revoked_at is not None:
         return "revoked"
-    if tok.expires_at <= datetime.utcnow():
+    if tok.expires_at <= utc_now():
         return "expired"
     return "active"
 
@@ -44,7 +45,7 @@ def _validate_qr_token_for_doctor(db: Session, raw_token: str, doctor_id: int) -
         db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This QR access code has been revoked by the patient.")
 
-    if tok.expires_at <= datetime.utcnow():
+    if tok.expires_at <= utc_now():
         db.add(models.QrAccessLog(token_id=tok.id, doctor_id=doctor_id, action="denied_expired"))
         db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This QR access code has expired.")
@@ -65,7 +66,7 @@ def create_qr_token(
 
     raw_token = f"MC-{secrets.token_urlsafe(24)}"
     token_hash = _hash_token(raw_token)
-    expires_at = datetime.utcnow() + timedelta(minutes=payload.expires_minutes)
+    expires_at = utc_now() + timedelta(minutes=payload.expires_minutes)
 
     row = models.QrAccessToken(
         patient_id=current_user.id,
@@ -146,7 +147,7 @@ def revoke_qr_token(
         raise HTTPException(status_code=404, detail="QR access token not found.")
 
     tok.is_active = False
-    tok.revoked_at = datetime.utcnow()
+    tok.revoked_at = utc_now()
     db.commit()
     return {"revoked": True, "id": token_id, "status": "revoked"}
 
