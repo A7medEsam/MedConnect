@@ -6,9 +6,15 @@ import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LangContext';
 import { useToast } from '../../components/Toast';
 
+const sanitizeMeasurement = (value) => {
+  const numeric = value.replace(/[^0-9.]/g, '');
+  const [whole, ...fraction] = numeric.split('.');
+  return fraction.length ? `${whole}.${fraction.join('')}` : whole;
+};
+
 export default function PatientProfilePage() {
   const { refreshUser } = useAuth();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const toast = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -34,7 +40,14 @@ export default function PatientProfilePage() {
   const [newCondition, setNewCondition] = useState({ name: '', status: 'active', diagnosed_date: '', notes: '' });
   const [newMedication, setNewMedication] = useState({ name: '', dosage: '', frequency: '', start_date: '' });
   const [newAllergy, setNewAllergy] = useState({ allergen: '', severity: 'mild', reaction: '' });
-  const [newVital, setNewVital] = useState({ vital_type: 'heart_rate', value: '', unit: 'bpm', notes: '' });
+  const [newVital, setNewVital] = useState({
+    vital_type: 'heart_rate',
+    value: '',
+    systolic: '',
+    diastolic: '',
+    unit: 'bpm',
+    notes: '',
+  });
 
   const loadProfile = async () => {
     try {
@@ -48,8 +61,8 @@ export default function PatientProfilePage() {
         blood_type: p.blood_type || '',
         height_cm: p.height_cm ?? '',
         weight_kg: p.weight_kg ?? '',
-        phone: p.phone || '',
-        emergency_contact: p.emergency_contact || '',
+        phone: (p.phone || '').replace(/[^0-9]/g, ''),
+        emergency_contact: (p.emergency_contact || '').replace(/[^0-9]/g, ''),
         medical_notes: p.medical_notes || '',
       });
       setConditions(data.conditions || []);
@@ -162,11 +175,22 @@ export default function PatientProfilePage() {
 
   const handleAddVital = async (e) => {
     e.preventDefault();
-    if (!newVital.value.trim()) return;
+    const isBloodPressure = newVital.vital_type === 'blood_pressure';
+    const value = isBloodPressure
+      ? `${newVital.systolic}/${newVital.diastolic}`
+      : newVital.value;
+    if (isBloodPressure
+      ? !newVital.systolic || !newVital.diastolic
+      : !newVital.value.trim()) return;
     try {
-      const created = await api.addVital(newVital);
+      const created = await api.addVital({
+        vital_type: newVital.vital_type,
+        value,
+        unit: newVital.unit,
+        notes: newVital.notes,
+      });
       setVitals([created, ...vitals]);
-      setNewVital({ ...newVital, value: '', notes: '' });
+      setNewVital({ ...newVital, value: '', systolic: '', diastolic: '', notes: '' });
       toast.success(t.common.add);
     } catch (err) {
       toast.error(err.message);
@@ -244,16 +268,24 @@ export default function PatientProfilePage() {
               <label className="block text-xs font-medium text-slate-600 mb-1">
                 {t.profile.gender}
               </label>
-              <select
-                value={personal.gender}
-                onChange={(e) => setPersonal({ ...personal, gender: e.target.value })}
-                className="input-field"
-              >
-                <option value="">--</option>
-                <option value="Female">{t.profile.genderFemale}</option>
-                <option value="Male">{t.profile.genderMale}</option>
-                <option value="Other">{t.profile.genderOther}</option>
-              </select>
+              <div className="flex flex-wrap gap-x-4 gap-y-2" dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+                {[
+                  ['Female', t.profile.genderFemale],
+                  ['Male', t.profile.genderMale],
+                ].map(([value, label]) => (
+                  <label key={value} className="inline-flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="radio"
+                      name="gender"
+                      value={value}
+                      checked={personal.gender === value}
+                      onChange={(e) => setPersonal({ ...personal, gender: e.target.value })}
+                      className="text-primary-600 focus:ring-primary-500"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -262,7 +294,8 @@ export default function PatientProfilePage() {
               <select
                 value={personal.blood_type}
                 onChange={(e) => setPersonal({ ...personal, blood_type: e.target.value })}
-                className="input-field"
+                className="input-field text-left"
+                dir="ltr"
               >
                 <option value="">--</option>
                 {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bt) => (
@@ -275,11 +308,13 @@ export default function PatientProfilePage() {
                 {t.profile.heightCm}
               </label>
               <input
-                type="number"
-                step="0.1"
+                type="text"
+                inputMode="decimal"
+                pattern="[0-9]*\.?[0-9]*"
                 value={personal.height_cm}
-                onChange={(e) => setPersonal({ ...personal, height_cm: e.target.value })}
+                onChange={(e) => setPersonal({ ...personal, height_cm: sanitizeMeasurement(e.target.value) })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
             <div>
@@ -287,11 +322,13 @@ export default function PatientProfilePage() {
                 {t.profile.weightKg}
               </label>
               <input
-                type="number"
-                step="0.1"
+                type="text"
+                inputMode="decimal"
+                pattern="[0-9]*\.?[0-9]*"
                 value={personal.weight_kg}
-                onChange={(e) => setPersonal({ ...personal, weight_kg: e.target.value })}
+                onChange={(e) => setPersonal({ ...personal, weight_kg: sanitizeMeasurement(e.target.value) })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
             <div>
@@ -299,10 +336,13 @@ export default function PatientProfilePage() {
                 {t.profile.phone}
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 value={personal.phone}
-                onChange={(e) => setPersonal({ ...personal, phone: e.target.value })}
+                onChange={(e) => setPersonal({ ...personal, phone: e.target.value.replace(/[^0-9]/g, '') })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
             <div className="sm:col-span-2">
@@ -310,10 +350,13 @@ export default function PatientProfilePage() {
                 {t.profile.emergencyContact}
               </label>
               <input
-                type="text"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 value={personal.emergency_contact}
-                onChange={(e) => setPersonal({ ...personal, emergency_contact: e.target.value })}
+                onChange={(e) => setPersonal({ ...personal, emergency_contact: e.target.value.replace(/[^0-9]/g, '') })}
                 className="input-field"
+                dir="ltr"
               />
             </div>
           </div>
@@ -532,7 +575,7 @@ export default function PatientProfilePage() {
               <Heart className="w-5 h-5 text-rose-600" />
               <span>{t.profile.vitalsTitle}</span>
             </h2>
-            <form onSubmit={handleAddVital} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+            <form onSubmit={handleAddVital} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
               <select
                 value={newVital.vital_type}
                 onChange={(e) => {
@@ -541,6 +584,9 @@ export default function PatientProfilePage() {
                     ...newVital,
                     vital_type: type,
                     unit: defaultUnitForType[type] || '',
+                    value: '',
+                    systolic: '',
+                    diastolic: '',
                   });
                 }}
                 className="input-field sm:col-span-2 text-sm"
@@ -549,14 +595,48 @@ export default function PatientProfilePage() {
                   <option key={key} value={key}>{label}</option>
                 ))}
               </select>
-              <input
-                type="text"
-                required
-                placeholder={t.profile.vitalValue}
-                value={newVital.value}
-                onChange={(e) => setNewVital({ ...newVital, value: e.target.value })}
-                className="input-field text-sm"
-              />
+              {newVital.vital_type === 'blood_pressure' ? (
+                <div className="sm:col-span-2 grid grid-cols-2 gap-2" dir="ltr">
+                  <label className="sr-only" htmlFor="vital-systolic">{t.profile.systolic}</label>
+                  <input
+                    id="vital-systolic"
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    placeholder={t.profile.systolic}
+                    value={newVital.systolic}
+                    onChange={(e) => setNewVital({ ...newVital, systolic: e.target.value })}
+                    className="input-field text-sm"
+                  />
+                  <label className="sr-only" htmlFor="vital-diastolic">{t.profile.diastolic}</label>
+                  <input
+                    id="vital-diastolic"
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    placeholder={t.profile.diastolic}
+                    value={newVital.diastolic}
+                    onChange={(e) => setNewVital({ ...newVital, diastolic: e.target.value })}
+                    className="input-field text-sm"
+                  />
+                  <span className="col-span-2 text-xs text-slate-500 text-right" dir="ltr">mmHg</span>
+                </div>
+              ) : (
+                <div className="sm:col-span-2 flex items-center gap-2" dir="ltr">
+                  <input
+                    type="number"
+                    step="any"
+                    required
+                    placeholder={t.profile.vitalValue}
+                    value={newVital.value}
+                    onChange={(e) => setNewVital({ ...newVital, value: e.target.value })}
+                    className="input-field text-sm"
+                  />
+                  <span className="shrink-0 text-xs text-slate-500">{newVital.unit}</span>
+                </div>
+              )}
               <button type="submit" className="btn-primary text-sm inline-flex items-center justify-center gap-1">
                 <Plus className="w-4 h-4" />
                 <span>{t.common.add}</span>

@@ -196,7 +196,7 @@ def _map_gemini_exception(exc: Exception, request_id: str) -> GeminiServiceError
     ):
         return GeminiServiceError(
             category="auth_invalid",
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             retryable=False,
             request_id=request_id,
         )

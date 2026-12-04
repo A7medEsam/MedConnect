@@ -82,7 +82,7 @@ export default function QrSharePage() {
       toast.success(t.qr.copied);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error('Copy failed');
+      toast.error(t.qr.copyFailed);
     }
   };
 
@@ -171,9 +171,7 @@ export default function QrSharePage() {
                   dangerouslySetInnerHTML={{ __html: qrSvg }}
                 />
                 <div className="w-full max-w-sm space-y-2">
-                  <div className="p-2.5 rounded-lg bg-slate-100 font-mono text-xs text-slate-800 break-all">
-                    {activeGenerated.access_token}
-                  </div>
+                  <p className="text-xs text-slate-500">{t.qr.copyFallbackHint}</p>
                   <div className="flex items-center justify-center gap-1.5 text-xs text-slate-500">
                     <Clock className="w-3.5 h-3.5" />
                     <span>

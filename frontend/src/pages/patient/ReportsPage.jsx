@@ -30,6 +30,7 @@ export default function ReportsPage() {
 
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [reportsLoadError, setReportsLoadError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [confirmedUpload, setConfirmedUpload] = useState(null);
@@ -59,8 +60,11 @@ export default function ReportsPage() {
     try {
       const data = await api.listReports();
       setReports(data);
+      setReportsLoadError('');
     } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, lang));
+      const message = getFriendlyErrorMessage(err, lang);
+      setReportsLoadError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -219,6 +223,21 @@ export default function ReportsPage() {
         </div>
 
         <OfflineAiAlert />
+        {reportsLoadError && reports.length > 0 && (
+          <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm">
+            <span>{t.reports.loadFailed}: {reportsLoadError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                loadReports();
+              }}
+              className="shrink-0 text-xs font-medium underline"
+            >
+              {t.common.retry}
+            </button>
+          </div>
+        )}
 
         {/* Upload Zone */}
         <div className="card space-y-3">
@@ -238,6 +257,21 @@ export default function ReportsPage() {
         {loading ? (
           <div className="flex justify-center py-12">
             <div className="spinner" />
+          </div>
+        ) : reports.length === 0 && reportsLoadError ? (
+          <div className="card text-center py-12 space-y-3">
+            <AlertCircle className="w-10 h-10 mx-auto text-rose-400" />
+            <p className="text-sm text-rose-700">{t.reports.loadFailed}: {reportsLoadError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                loadReports();
+              }}
+              className="btn-secondary text-sm"
+            >
+              {t.common.retry}
+            </button>
           </div>
         ) : reports.length === 0 ? (
           <div className="card text-center py-12 text-slate-500">

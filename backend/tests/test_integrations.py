@@ -2,9 +2,10 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from app.datetime_utils import utc_now
 
 # Isolate database and uploads in a temp directory BEFORE importing app modules
 _TEST_TMPDIR = tempfile.TemporaryDirectory(prefix="medconnect_test_")
@@ -17,6 +18,7 @@ os.environ["UPLOAD_DIR"] = str(_TEST_UPLOAD_DIR)
 
 import httpx2  # noqa: E402
 from app import database, models  # noqa: E402
+from app import config as app_config  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import gemini_service  # noqa: E402
 
@@ -46,6 +48,206 @@ class MedConnectIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(resp.status_code, 201, resp.text)
         return resp.json()
+
+    def test_ai_environment_precedence_timeouts_and_upstream_auth_status(self):
+        with tempfile.TemporaryDirectory(prefix="medconnect_env_test_") as temp_dir:
+            env_file = Path(temp_dir) / ".env"
+            env_file.write_text(
+                "GEMINI_API_KEY=file-test-key\n"
+                "GEMINI_MODEL=gemini-3.6-flash\n"
+                "GEMINI_CHAT_TIMEOUT_SECONDS=10\n"
+                "GEMINI_REPORT_TIMEOUT_SECONDS=20\n",
+                encoding="utf-8",
+            )
+            with patch("app.config.ENV_FILE_PATH", env_file), patch.dict(
+                os.environ,
+                {
+                    "GEMINI_API_KEY": "process-test-key",
+                    "GEMINI_MODEL": "gemini-3.8-flash",
+                    "GEMINI_CHAT_TIMEOUT_SECONDS": "120",
+                    "GEMINI_REPORT_TIMEOUT_SECONDS": "nan",
+                    "GOOGLE_API_KEY": "ignored-test-key",
+                },
+                clear=False,
+            ):
+                api_key, model_name, google_key_present = app_config.resolve_gemini_config()
+                self.assertEqual(api_key, "process-test-key")
+                self.assertEqual(model_name, "gemini-3.8-flash")
+                self.assertTrue(google_key_present)
+                self.assertEqual(app_config.get_timeout_config(), (45.0, 90.0, 30.0))
+
+        class UpstreamAuthFailure(Exception):
+            status_code = 401
+
+        mapped = gemini_service._map_gemini_exception(UpstreamAuthFailure(), "test-request")
+        self.assertEqual(mapped.error_detail["category"], "auth_invalid")
+        self.assertEqual(mapped.status_code, 503)
+
+    async def test_patient_height_and_weight_must_be_non_negative_numbers(self):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            patient = await self._register_user(client, "patient_measurements", "patient")
+            headers = {"Authorization": f"Bearer {patient['access_token']}"}
+
+            valid = await client.put(
+                "/api/patient/profile",
+                headers=headers,
+                json={"height_cm": 170.5, "weight_kg": 65.2},
+            )
+            self.assertEqual(valid.status_code, 200, valid.text)
+            self.assertEqual(valid.json()["profile"]["height_cm"], 170.5)
+            self.assertEqual(valid.json()["profile"]["weight_kg"], 65.2)
+
+            for field in ("height_cm", "weight_kg"):
+                for value in (-1, "not a number"):
+                    invalid = await client.put(
+                        "/api/patient/profile",
+                        headers=headers,
+                        json={field: value},
+                    )
+                    self.assertEqual(invalid.status_code, 422, invalid.text)
+
+    async def test_doctor_fee_and_experience_must_be_positive_whole_numbers(self):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            doctor = await self._register_user(client, "doctor_positive_fields", "doctor")
+            headers = {"Authorization": f"Bearer {doctor['access_token']}"}
+
+            valid = await client.put(
+                "/api/doctor/profile",
+                headers=headers,
+                json={"consultation_fee": "250 SAR", "years_experience": 5},
+            )
+            self.assertEqual(valid.status_code, 200, valid.text)
+
+            for field, values in (
+                ("consultation_fee", ("0 SAR", "250.5 SAR", "abc SAR")),
+                ("years_experience", (0, -1, 1.5, "abc")),
+            ):
+                for value in values:
+                    invalid = await client.put(
+                        "/api/doctor/profile",
+                        headers=headers,
+                        json={field: value},
+                    )
+                    self.assertEqual(invalid.status_code, 422, invalid.text)
+
+    async def test_appointment_booking_conflicts_review_and_reschedule_responses(self):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            patient = await self._register_user(client, "appointment_flow_patient", "patient")
+            doctor = await self._register_user(client, "appointment_flow_doctor", "doctor")
+            patient_headers = {"Authorization": f"Bearer {patient['access_token']}"}
+            doctor_headers = {"Authorization": f"Bearer {doctor['access_token']}"}
+
+            schedule = await client.get(
+                "/api/appointments/schedule",
+                headers=doctor_headers,
+            )
+            self.assertEqual(schedule.status_code, 200, schedule.text)
+            self.assertEqual(schedule.json()["slot_minutes"], 30)
+
+            today = date.today()
+            days_until_monday = (7 - today.weekday()) % 7 or 7
+            selected_date = today + timedelta(days=days_until_monday + 7)
+            availability = await client.get(
+                f"/api/appointments/availability/{doctor['user']['id']}",
+                headers=patient_headers,
+                params={"date": selected_date.isoformat()},
+            )
+            self.assertEqual(availability.status_code, 200, availability.text)
+            slots = availability.json()["slots"]
+            self.assertGreaterEqual(len(slots), 3)
+
+            first_slot = slots[0]["scheduled_at"]
+            second_slot = slots[1]["scheduled_at"]
+            third_slot = slots[2]["scheduled_at"]
+            booking = await client.post(
+                "/api/appointments",
+                headers=patient_headers,
+                json={
+                    "doctor_id": doctor["user"]["id"],
+                    "scheduled_at": first_slot,
+                    "appointment_type": "general",
+                },
+            )
+            self.assertEqual(booking.status_code, 201, booking.text)
+            appointment_id = booking.json()["id"]
+            self.assertEqual(booking.json()["status"], "pending")
+            self.assertEqual(
+                booking.json()["doctor_timezone"],
+                availability.json()["timezone"],
+            )
+
+            conflict = await client.post(
+                "/api/appointments",
+                headers=patient_headers,
+                json={
+                    "doctor_id": doctor["user"]["id"],
+                    "scheduled_at": first_slot,
+                    "appointment_type": "general",
+                },
+            )
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+
+            approved = await client.put(
+                f"/api/appointments/{appointment_id}",
+                headers=doctor_headers,
+                json={"status": "confirmed"},
+            )
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.assertEqual(approved.json()["status"], "confirmed")
+
+            proposal = await client.put(
+                f"/api/appointments/{appointment_id}",
+                headers=doctor_headers,
+                json={"scheduled_at": second_slot},
+            )
+            self.assertEqual(proposal.status_code, 200, proposal.text)
+            self.assertEqual(proposal.json()["status"], "reschedule_pending")
+            self.assertEqual(proposal.json()["proposed_scheduled_at"], second_slot)
+
+            declined = await client.post(
+                f"/api/appointments/{appointment_id}/reschedule-response",
+                headers=patient_headers,
+                json={"accept": False},
+            )
+            self.assertEqual(declined.status_code, 200, declined.text)
+            self.assertEqual(declined.json()["status"], "confirmed")
+            self.assertEqual(declined.json()["scheduled_at"], first_slot)
+
+            proposal = await client.put(
+                f"/api/appointments/{appointment_id}",
+                headers=doctor_headers,
+                json={"scheduled_at": second_slot},
+            )
+            self.assertEqual(proposal.status_code, 200, proposal.text)
+            accepted = await client.post(
+                f"/api/appointments/{appointment_id}/reschedule-response",
+                headers=patient_headers,
+                json={"accept": True},
+            )
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            self.assertEqual(accepted.json()["status"], "confirmed")
+            self.assertEqual(accepted.json()["scheduled_at"], second_slot)
+
+            rejected_request = await client.post(
+                "/api/appointments",
+                headers=patient_headers,
+                json={
+                    "doctor_id": doctor["user"]["id"],
+                    "scheduled_at": third_slot,
+                    "appointment_type": "followup",
+                },
+            )
+            self.assertEqual(rejected_request.status_code, 201, rejected_request.text)
+            rejected = await client.put(
+                f"/api/appointments/{rejected_request.json()['id']}",
+                headers=doctor_headers,
+                json={"status": "rejected"},
+            )
+            self.assertEqual(rejected.status_code, 200, rejected.text)
+            self.assertEqual(rejected.json()["status"], "rejected")
 
     async def test_health_and_report_reanalysis_preserves_prior_result(self):
         transport = httpx2.ASGITransport(app=app)
@@ -93,6 +295,39 @@ class MedConnectIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(saved["analysis"])
             self.assertEqual(saved["last_error"]["category"], "quota_exceeded")
             self.assertEqual(saved["last_error"]["retry_after_seconds"], 42)
+
+    async def test_chat_reads_patient_records_from_database_before_ai_call(self):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+            patient = await self._register_user(client, "chat_context_patient", "patient")
+            headers = {"Authorization": f"Bearer {patient['access_token']}"}
+
+            condition = await client.post(
+                "/api/patient/conditions",
+                headers=headers,
+                json={"name": "Context Test Condition", "status": "active"},
+            )
+            self.assertIn(condition.status_code, (200, 201), condition.text)
+
+            conversation = await client.post(
+                "/api/chat/conversations",
+                headers=headers,
+                json={"title": "Database context test"},
+            )
+            self.assertEqual(conversation.status_code, 201, conversation.text)
+
+            with patch(
+                "app.services.gemini_service.chat_with_context",
+                return_value={"en": "Test reply", "ar": "رد تجريبي"},
+            ) as mock_chat:
+                response = await client.post(
+                    f"/api/chat/conversations/{conversation.json()['id']}/messages",
+                    headers=headers,
+                    json={"content": "What condition is in my records?", "language": "en"},
+                )
+
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn("Context Test Condition", mock_chat.call_args.kwargs["health_context"])
 
     async def test_qr_lifecycle_authorization_scoping_revocation_and_expiry(self):
         transport = httpx2.ASGITransport(app=app)
@@ -241,7 +476,7 @@ class MedConnectIntegrationTests(unittest.IsolatedAsyncioTestCase):
             db = database.SessionLocal()
             try:
                 exp_row = db.query(models.QrAccessToken).filter(models.QrAccessToken.id == exp_id).first()
-                exp_row.expires_at = datetime.utcnow() - timedelta(minutes=2)
+                exp_row.expires_at = utc_now() - timedelta(minutes=2)
                 db.commit()
             finally:
                 db.close()

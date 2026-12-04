@@ -39,6 +39,8 @@ def _ensure_column_migrations():
             ("consultation_fee", "VARCHAR(50)"),
             ("payment_method", "VARCHAR(30) DEFAULT 'clinic'"),
             ("payment_status", "VARCHAR(30) DEFAULT 'pay_at_clinic'"),
+            ("proposed_scheduled_at", "DATETIME"),
+            ("reschedule_previous_status", "VARCHAR(20)"),
         ],
         "reports": [
             ("last_error_json", "TEXT"),

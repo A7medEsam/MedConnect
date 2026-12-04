@@ -168,6 +168,8 @@ class Appointment(Base):
     patient_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     doctor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     scheduled_at = Column(DateTime, nullable=False)
+    proposed_scheduled_at = Column(DateTime, nullable=True)
+    reschedule_previous_status = Column(String(20), nullable=True)
     appointment_type = Column(String(50), default="general")
     status = Column(String(20), default="scheduled")
     notes = Column(Text)
@@ -175,6 +177,27 @@ class Appointment(Base):
     payment_method = Column(String(30), default="clinic")  # clinic / card_sim / paypal_sim
     payment_status = Column(String(30), default="pay_at_clinic")  # pay_at_clinic / simulated_demo_only
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DoctorSchedule(Base):
+    __tablename__ = "doctor_schedules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    doctor_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True)
+    weekly_hours = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AppointmentSlotHold(Base):
+    __tablename__ = "appointment_slot_holds"
+    __table_args__ = (
+        UniqueConstraint("doctor_id", "scheduled_at", name="uq_appointment_slot_hold"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    doctor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    appointment_id = Column(Integer, ForeignKey("appointments.id"), nullable=False)
+    scheduled_at = Column(DateTime, nullable=False)
 
 
 class SharedAccess(Base):

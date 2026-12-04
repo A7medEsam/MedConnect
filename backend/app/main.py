@@ -1,8 +1,13 @@
 import logging
+import os
+import sys
 import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings, get_timeout_config, resolve_gemini_config
 from app.database import init_db
@@ -23,10 +28,18 @@ from app.routers import (
 logger = logging.getLogger("medconnect.api")
 settings = get_settings()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
 app = FastAPI(
     title="MedConnect API",
     description="Bilingual Healthcare Platform Backend Prototype",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
@@ -60,11 +73,6 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
-
-
 app.include_router(auth.router)
 app.include_router(patients.router)
 app.include_router(reports.router)
@@ -77,10 +85,23 @@ app.include_router(forum.router)
 app.include_router(community.router)
 app.include_router(qr.router)
 
+FRONTEND_DIST = Path(
+    os.environ.get("MEDCONNECT_FRONTEND_DIST")
+    or Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    / "frontend"
+    / "dist"
+)
+if FRONTEND_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="frontend-assets")
+
 
 @app.get("/")
+def frontend_index():
+    return FileResponse(FRONTEND_DIST / "index.html") if FRONTEND_DIST.is_dir() else {"app": "MedConnect API", "status": "ok"}
+
+
 @app.get("/api/health")
-def health_check():
+def api_health_check():
     api_key, model_name, google_key_present = resolve_gemini_config()
     chat_t, report_t, upload_t = get_timeout_config()
     return {
@@ -97,3 +118,10 @@ def health_check():
             "report_seconds": report_t,
         },
     }
+
+
+@app.get("/{frontend_path:path}")
+def frontend_fallback(frontend_path: str):
+    if frontend_path == "api" or frontend_path.startswith("api/") or not FRONTEND_DIST.is_dir():
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    return FileResponse(FRONTEND_DIST / "index.html")
